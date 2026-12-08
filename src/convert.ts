@@ -11,6 +11,8 @@ function imagesFailure(step: "info" | "transform", error: unknown): Failure {
   const code = (error as { code?: unknown } | null)?.code;
   // Only the number: the message may hold details of the image.
   console.error(`images ${step} failed: ${typeof code === "number" ? code : "no code"}`);
+  // Temporary, to find out why production answers 9432.
+  if (code === 9432) console.error(`images reason: ${String((error as Error).message).replace(/[a-z]+:\/\/\S+/gi, "[url]").slice(0, 200)}`);
   switch (code) {
     case 9402:
     case 9413:
