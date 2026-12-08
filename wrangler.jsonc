@@ -1,0 +1,33 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "image-converter",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  // Without it, a fetch to pito.run would go around the zone's WAF.
+  "compatibility_flags": ["global_fetch_strictly_public"],
+  // The workers.dev and preview URLs would be ways in that the zone's WAF does not cover.
+  "routes": [{ "pattern": "resize.pito.run", "custom_domain": true }],
+  "workers_dev": false,
+  "preview_urls": false,
+  // Do not add `"cache": { "enabled": true }`: hits would be answered before the Worker, uncounted.
+  // Image URLs must not be logged. Traces stay off because they record the URLs the Worker fetches.
+  "observability": {
+    "enabled": true,
+    "redact_query_string": true,
+    "logs": { "enabled": true, "head_sampling_rate": 1, "invocation_logs": true, "persist": true },
+    "traces": { "enabled": false }
+  },
+  // One named instance counts for the whole account.
+  "durable_objects": {
+    "bindings": [{ "name": "LIMITER", "class_name": "Limiter" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Limiter"] }],
+  // Per UTC day. Not a whole number of 0 or more: the value here. 0 stops the service.
+  // Changed in the dashboard, they are reset to these values on the next `wrangler deploy`.
+  "vars": {
+    // New image URLs. Cloudflare Images allows 5,000 free transformations a month: 5,000 / 31 = 161.
+    "DAILY_IMAGE_LIMIT": "160",
+    // Accepted requests, cache hits included. Keeps the free Durable Objects quota for the power relay.
+    "DAILY_REQUEST_LIMIT": "2000"
+  }
+}
