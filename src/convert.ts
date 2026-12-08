@@ -26,13 +26,20 @@ function imagesFailure(error: unknown): Failure {
   }
 }
 
-// Each use of Images reads a stream to its end.
+// Each use of Images reads a stream to its end. Not a Blob's stream: that comes in pieces of 4 KB,
+// and the Images binding spends CPU time on each piece.
 function streamOf(chunks: Uint8Array[]): ReadableStream<Uint8Array> {
-  return new Blob(chunks as Uint8Array<ArrayBuffer>[]).stream();
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(chunk);
+      controller.close();
+    },
+  });
 }
 
 // Re-encodes an image as a JPEG that fits in 2000x2000; VRChat refuses more than 2048x2048.
-export async function convert(images: ImagesBinding, chunks: Uint8Array[]): Promise<ReadableStream<Uint8Array>> {
+// Read to the end here, so the timeout covers all of it and a broken image is never sent as a 200.
+export async function convert(images: ImagesBinding, chunks: Uint8Array[]): Promise<ArrayBuffer> {
   try {
     const info = await images.info(streamOf(chunks));
     if (!INPUT_FORMATS.includes(info.format) || !("width" in info)) throw new Failure(415, "unsupported_image");
@@ -42,7 +49,7 @@ export async function convert(images: ImagesBinding, chunks: Uint8Array[]): Prom
       .transform({ width: MAX_SIDE, height: MAX_SIDE, fit: "scale-down" })
       .output({ format: "image/jpeg", quality: QUALITY, background: "#ffffff", anim: false });
     if (result.contentType() !== "image/jpeg") throw new Failure(502, "convert_failed");
-    return result.image();
+    return await new Response(result.image()).arrayBuffer();
   } catch (error) {
     throw imagesFailure(error);
   }

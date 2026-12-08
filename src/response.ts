@@ -20,7 +20,7 @@ export function refusal(status: 429 | 503, error: string, until: number): Respon
   return jsonResponse(status, { error }, { "Retry-After": String(seconds) });
 }
 
-export function imageResponse(image: ReadableStream): Response {
+export function imageResponse(image: ArrayBuffer): Response {
   return new Response(image, {
     headers: { "Content-Type": "image/jpeg", "Cache-Control": `public, max-age=${IMAGE_MAX_AGE_SEC}`, ...SAFETY_HEADERS },
   });

@@ -152,6 +152,16 @@ describe("変換", () => {
   });
 });
 
+it("変換結果が途中で切れたら、200 で返さない", async () => {
+  const output = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new Uint8Array(10));
+      controller.error(new Error("cut"));
+    },
+  });
+  await expectError(await get(freshUrl(), withImages({ output })), 502, "convert_failed");
+});
+
 describe("元画像の取得", () => {
   it("利用者のヘッダーを送らず、リダイレクトを自動で追わない", async () => {
     const url = freshUrl();
@@ -215,15 +225,33 @@ describe("元画像の取得", () => {
     expect(sent).toBeLessThan(MAX_BYTES + 5_000_000);
   });
 
-  it.each(["接続", "本文", "変換"])("%sが10秒で終わらなければ 504 を返す", async (stage) => {
+  it("20MBちょうどは受け、1バイトでも超えたら 413 を返す", async () => {
+    // As a stream, so that there is no Content-Length.
+    const sized = (size: number) => async () => new Response(new Blob([new Uint8Array(size)]).stream());
+    upstream.mockImplementation(sized(MAX_BYTES));
+    expect((await get(freshUrl(), withImages({}))).status).toBe(200);
+    upstream.mockImplementation(sized(MAX_BYTES + 1));
+    await expectError(await get(freshUrl(), withImages({})), 413, "too_large");
+  });
+
+  it.each(["接続", "本文", "変換", "変換結果の受信"])("%sが10秒で終わらなければ 504 を返す", async (stage) => {
     const never = new Promise<never>(() => {});
     if (stage === "接続") upstream.mockImplementation((_input, init) => new Promise((_resolve, reject) => init!.signal!.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")))));
     if (stage === "本文") upstream.mockImplementation(async () => new Response(new ReadableStream({ type: "bytes", pull: () => never })));
-    const IMAGES = stage === "変換" ? ({ info: () => never } as unknown as ImagesBinding) : env.IMAGES;
+    let IMAGES = env.IMAGES;
+    if (stage === "変換") IMAGES = { info: () => never } as unknown as ImagesBinding;
+    if (stage === "変換結果の受信") IMAGES = fakeImages({ output: new ReadableStream({ pull: () => never }) }).binding;
+    let settled = false;
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const pending = get(freshUrl(), { overrides: { IMAGES } });
-    await vi.waitFor(() => expect(upstream).toHaveBeenCalled());
-    await vi.advanceTimersByTimeAsync(10_000);
+    const pending = get(freshUrl(), { overrides: { IMAGES } }).finally(() => (settled = true));
+    // Not vi.waitFor, which moves the fake clock.
+    while (upstream.mock.calls.length === 0) await scheduler.wait(1);
+    const signal = upstream.mock.calls[0]![1]!.signal!;
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(settled).toBe(false);
+    expect(signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(signal.aborted).toBe(true);
     vi.useRealTimers();
     await expectError(await pending, 504, "timeout");
   });
@@ -287,6 +315,17 @@ describe("上限", () => {
     const url = freshUrl();
     for (let i = 0; i < 11; i++) await get(url);
     expect((await get(url, { overrides: { LIMITER: undefined } })).status).toBe(429);
+  });
+
+  it.each(["rate_limited", "daily_limit"])("%s で断った期限が過ぎたら、また受ける", async (reason) => {
+    const until = Date.now() + 5_000;
+    const overrides = { LIMITER: { getByName: () => ({ admit: async () => ({ ok: false, reason, until }) }) } };
+    expect((await get(freshUrl(), { overrides })).status).not.toBe(200);
+    const url = freshUrl();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(until - 1);
+    expect((await get(url)).status).not.toBe(200);
+    clock.mockReturnValue(until);
+    expect((await get(url)).status).toBe(200);
   });
 
   it("1日の総数を超えたら 503 を返し、そのあとは Durable Object に聞かない", async () => {

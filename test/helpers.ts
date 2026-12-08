@@ -41,7 +41,7 @@ export function jpegSize(bytes: Uint8Array): [number, number] {
 }
 
 // An Images binding that reports `info` and answers with `output`; records what it is asked.
-export function fakeImages({ info = { format: "image/png", fileSize: 1, width: 10, height: 10 } as unknown, output = "jpeg", contentType = "image/jpeg" }: { info?: unknown; output?: string | Error; contentType?: string } = {}) {
+export function fakeImages({ info = { format: "image/png", fileSize: 1, width: 10, height: 10 } as unknown, output = "jpeg", contentType = "image/jpeg" }: { info?: unknown; output?: string | Error | ReadableStream; contentType?: string } = {}) {
   const calls: unknown[] = [];
   const transformer = {
     transform(options: unknown) {
@@ -51,7 +51,7 @@ export function fakeImages({ info = { format: "image/png", fileSize: 1, width: 1
     async output(options: unknown) {
       calls.push(options);
       if (output instanceof Error) throw output;
-      return { contentType: () => contentType, image: () => new Blob([output]).stream() };
+      return { contentType: () => contentType, image: () => (typeof output === "string" ? new Blob([output]).stream() : output) };
     },
   };
   const binding = {

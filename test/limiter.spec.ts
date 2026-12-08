@@ -101,6 +101,7 @@ describe("全体の上限", () => {
       now = MIDNIGHT;
       expect((await instance.claimImage("x")).ok).toBe(true);
       expect((await instance.claimImage("y")).ok).toBe(false);
+      expect((await instance.claimImage("x")).ok).toBe(true);
     });
   });
 
@@ -113,6 +114,7 @@ describe("全体の上限", () => {
 describe("期限切れの記録", () => {
   it("アラームで消し、残りがなければアラームも止める", async () => {
     await limiter().admit("a");
+    expect(await runInDurableObject(limiter(), (_instance, ctx) => ctx.storage.getAlarm())).toBe(T0 + 60 * MINUTE);
     await limiter().claimImage("x");
     now += 30 * MINUTE;
     await limiter().admit("b");
