@@ -1,4 +1,4 @@
-const PREFIX = "?url=";
+const PREFIX = "?src=";
 const MAX_URL_LENGTH = 2_048;
 // Names that are not on the public Internet, and this zone: each is refused with its subdomains.
 const BLOCKED_DOMAINS = ["pito.run", "localhost", "local", "internal", "home.arpa"];
@@ -18,7 +18,7 @@ export function isAllowedSource(url: URL): boolean {
   return !BLOCKED_DOMAINS.some((domain) => hostname === domain || hostname.endsWith(`.${domain}`));
 }
 
-// The image URL is everything after `?url=`, so one with `?` and `&` can be pasted as it is.
+// The image URL is everything after `?src=`, so one with `?` and `&` can be pasted as it is.
 // `search` is the raw query string of the request. Null if there is no URL the Worker may fetch.
 export function parseSource(search: string): URL | null {
   if (!search.startsWith(PREFIX)) return null;

@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { parseSource } from "../src/source";
 
-const parse = (text: string) => parseSource(new URL(`https://resize.pito.run/?url=${text}`).search)?.href ?? null;
+const parse = (text: string) => parseSource(new URL(`https://resize.pito.run/?src=${text}`).search)?.href ?? null;
 
 describe("parseSource", () => {
-  it("url= より後ろの全部を元 URL とみなす", () => {
-    expect(parse("https://example.com/a.png?x=1&y=2&url=3")).toBe("https://example.com/a.png?x=1&y=2&url=3");
+  it("src= より後ろの全部を元 URL とみなす", () => {
+    expect(parse("https://example.com/a.png?x=1&y=2&src=3")).toBe("https://example.com/a.png?x=1&y=2&src=3");
   });
 
   it("全体をエンコードした形も、エンコードしない形と同じ URL になる", () => {
@@ -22,7 +22,7 @@ describe("parseSource", () => {
     expect(parse(encodeURIComponent("https://example.com:443/a.png#top"))).toBe("https://example.com/a.png");
   });
 
-  it.each(["", "?", "?x=1", "?x=1&url=https://example.com/", "?URL=https://example.com/"])("%j は受けない", (search) => {
+  it.each(["", "?", "?x=1", "?url=https://example.com/", "?x=1&src=https://example.com/", "?SRC=https://example.com/"])("%j は受けない", (search) => {
     expect(parseSource(search)).toBeNull();
   });
 
@@ -41,7 +41,7 @@ describe("parseSource", () => {
     "https://user:pass@example.com/a.png",
     "https://:pass@example.com/a.png",
     "https://pito.run/a.png",
-    "https://resize.pito.run/?url=https://example.com/a.png",
+    "https://resize.pito.run/?src=https://example.com/a.png",
     "https://POWER.PITO.RUN/consumption.json",
     "https://ｐｉｔｏ.run/",
     "https://pito%2Erun/",

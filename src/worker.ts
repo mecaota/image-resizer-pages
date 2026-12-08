@@ -37,7 +37,7 @@ async function serve(source: URL, request: Request, env: Env, ctx: ExecutionCont
     return refuse(admission);
   }
 
-  const cacheKey = `https://resize.pito.run/${OUTPUT_VERSION}?url=${encodeURIComponent(source.href)}`;
+  const cacheKey = `https://resize.pito.run/${OUTPUT_VERSION}?src=${encodeURIComponent(source.href)}`;
   const cached = await caches.default.match(cacheKey);
   if (cached !== undefined) return cached;
 

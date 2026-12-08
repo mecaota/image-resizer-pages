@@ -27,7 +27,7 @@ afterEach(async () => {
 
 async function get(url: string, { ip = "203.0.113.1", overrides = {}, headers = {} }: { ip?: string; overrides?: object; headers?: Record<string, string> } = {}): Promise<Response> {
   const ctx = createExecutionContext();
-  const request = new Request(`${ORIGIN}/?url=${url}`, { headers: { "CF-Connecting-IP": ip, ...headers } });
+  const request = new Request(`${ORIGIN}/?src=${url}`, { headers: { "CF-Connecting-IP": ip, ...headers } });
   const response = await worker.fetch(request as Request<unknown, IncomingRequestCfProperties>, { ...env, ...overrides } as Env, ctx);
   // Read to the end, so that the copy for the cache is complete too.
   const body = await response.arrayBuffer();
@@ -52,15 +52,15 @@ function expectSafe(response: Response): void {
 describe("変換しない要求", () => {
   it.each([
     ["GET", "/favicon.ico", 404, "not_found"],
-    ["GET", "/a?url=https://example.com/a.png", 404, "not_found"],
+    ["GET", "/a?src=https://example.com/a.png", 404, "not_found"],
     ["POST", "/a", 404, "not_found"],
-    ["POST", "/?url=https://example.com/a.png", 405, "method_not_allowed"],
-    ["HEAD", "/?url=https://example.com/a.png", 405, "method_not_allowed"],
+    ["POST", "/?src=https://example.com/a.png", 405, "method_not_allowed"],
+    ["HEAD", "/?src=https://example.com/a.png", 405, "method_not_allowed"],
     ["OPTIONS", "/", 405, "method_not_allowed"],
     ["GET", "/", 400, "invalid_url"],
-    ["GET", "/?url=http://example.com/a.png", 400, "invalid_url"],
-    ["GET", "/?url=https://power.pito.run/consumption.json", 400, "invalid_url"],
-    ["GET", "/?width=10&url=https://example.com/a.png", 400, "invalid_url"],
+    ["GET", "/?src=http://example.com/a.png", 400, "invalid_url"],
+    ["GET", "/?src=https://power.pito.run/consumption.json", 400, "invalid_url"],
+    ["GET", "/?width=10&src=https://example.com/a.png", 400, "invalid_url"],
   ])("%s %s は、Durable Object も Images も呼ばずに %d を返す", async (method, path, status, error) => {
     const touched = vi.fn();
     const testEnv = new Proxy({}, { get: (_target, name) => touched(name) }) as Env;

@@ -4,13 +4,13 @@ VRChat のワールドで使う画像を、読み込める大きさの JPEG に�
 
 ## 使い方
 
-VRChat の URL 欄（ImagePad など）で、画像の URL の前に `https://resize.pito.run/?url=` を足します。
+VRChat の URL 欄（ImagePad など）で、画像の URL の前に `https://resize.pito.run/?src=` を足します。
 
 ```
-https://resize.pito.run/?url=https://example.com/photo.png?size=large&v=2
+https://resize.pito.run/?src=https://example.com/photo.png?size=large&v=2
 ```
 
-- `url=` より後ろの全部を画像の URL とみなすので、`?` や `&` が入っていてもそのまま貼れます。URL 全体をエンコードした形も使えます。
+- `src=` より後ろの全部を画像の URL とみなすので、`?` や `&` が入っていてもそのまま貼れます。URL 全体をエンコードした形も使えます。
 - `resize.pito.run` は VRChat の信頼済みドメインではないため、見る人がそれぞれ、VRChat の設定で「Allow Untrusted URLs（信頼されていない URL を許可）」をオンにする必要があります。
 - 使えるのは、**同じ IP から直近60分で10回まで**です。キャッシュから返した分と、画像を取得できなかった分も数えます。IPv6 は /64 を1つとみなします。
 
