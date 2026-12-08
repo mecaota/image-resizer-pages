@@ -3,8 +3,8 @@ import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Limiter } from "../src/limiter";
 
-const T0 = Date.parse("2026-12-08T03:00:00Z");
-const MIDNIGHT = Date.parse("2026-12-09T00:00:00Z");
+const T0 = Date.parse("2099-12-08T03:00:00Z");
+const MIDNIGHT = Date.parse("2099-12-09T00:00:00Z");
 const MINUTE = 60_000;
 const limiter = () => env.LIMITER.getByName("global");
 
