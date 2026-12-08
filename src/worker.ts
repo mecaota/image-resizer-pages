@@ -1,6 +1,5 @@
 import { clientKey } from "./client";
 import { convert } from "./convert";
-import { download } from "./download";
 import { Failure } from "./failure";
 import { type Admission, LIMITER_NAME } from "./limiter";
 import { knownRefusal, rememberRefusal } from "./refused";
@@ -44,7 +43,7 @@ async function serve(source: URL, request: Request, env: Env, ctx: ExecutionCont
   const claim = await limiter.claimImage(await sha256(source.href));
   if (!claim.ok) return refuse(claim);
 
-  const image = await withTimeout(TIMEOUT_MS, async (signal) => convert(env.IMAGES, await download(source, signal)));
+  const image = await withTimeout(TIMEOUT_MS, (signal) => convert(source, signal));
   const response = imageResponse(image);
   ctx.waitUntil(caches.default.put(cacheKey, response.clone()).catch((error) => console.error(`cache put failed: ${nameOf(error)}`)));
   return response;
@@ -53,6 +52,8 @@ async function serve(source: URL, request: Request, env: Env, ctx: ExecutionCont
 // Anything but a valid GET is answered at once, without waking the Durable Object.
 export async function handleRequest(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   const { pathname, search } = new URL(request.url);
+  // Images fetching from here, after a redirect: a loop.
+  if (request.headers.get("Via")?.includes("image-resizing")) return jsonResponse(403, { error: "request_loop" });
   if (pathname !== "/") return jsonResponse(404, { error: "not_found" });
   if (request.method !== "GET") return jsonResponse(405, { error: "method_not_allowed" }, { Allow: "GET" });
   const source = parseSource(search);

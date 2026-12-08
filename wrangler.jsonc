@@ -17,7 +17,6 @@
     "logs": { "enabled": true, "head_sampling_rate": 1, "invocation_logs": true, "persist": true },
     "traces": { "enabled": false }
   },
-  "images": { "binding": "IMAGES" },
   // One named instance counts for the whole account.
   "durable_objects": {
     "bindings": [{ "name": "LIMITER", "class_name": "Limiter" }]
@@ -26,7 +25,7 @@
   // Per UTC day. Not a whole number of 0 or more: the value here. 0 stops the service.
   // Changed in the dashboard, they are reset to these values on the next `wrangler deploy`.
   "vars": {
-    // New image URLs. Images Free allows 5,000 transformations a month: 5,000 / 31 = 161.
+    // New image URLs. Cloudflare Images allows 5,000 free transformations a month: 5,000 / 31 = 161.
     "DAILY_IMAGE_LIMIT": "160",
     // Accepted requests, cache hits included. Keeps the free Durable Objects quota for the power relay.
     "DAILY_REQUEST_LIMIT": "2000"

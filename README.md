@@ -21,8 +21,9 @@ https://resize.pito.run/?src=https://example.com/photo.png?size=large&v=2
 - 出力は必ず JPEG（品質85）です。JPEG も変換し直します。
 - 2000×2000 以内の画像は、拡大も縮小もしません（VRChat の上限は 2048×2048）。
 - アニメーションは先頭のフレームだけ、透過した部分は白になります。
-- 入力は PNG、JPEG、GIF、WebP、HEIC、TIFF です。20MB、5,000万画素までです。SVG と AVIF は使えません。
-- 画像の URL は https（443番ポート）で、2,048文字までです。IP アドレス、`pito.run`、ローカルのホスト名は使えません。リダイレクトは3回まで追います。
+- 入力は PNG、JPEG、GIF、WebP、HEIC、TIFF です。大きさの上限は Cloudflare Images に従います（100MB、1億画素、一辺12,000ピクセル）。SVG と AVIF は使えません。
+- 画像の URL は https（443番ポート）で、2,048文字までです。IP アドレス、`pito.run`、ローカルのホスト名は使えません。リダイレクトは Cloudflare Images が追います。
+- Cloudflare Images からの取得を断るサイトの画像は使えません（Wikimedia Commons など）。
 
 ### エラー
 
@@ -31,9 +32,10 @@ https://resize.pito.run/?src=https://example.com/photo.png?size=large&v=2
 | ステータス | `error` | 状況 |
 |---|---|---|
 | 400 | `invalid_url` | 画像の URL がない、または使えない URL |
+| 403 | `request_loop` | Cloudflare Images がこの Worker 自身から画像を取ろうとした |
 | 404 | `not_found` | `/` 以外のパス |
 | 405 | `method_not_allowed` | GET 以外 |
-| 413 | `too_large` | 20MB か 5,000万画素を超えている |
+| 413 | `too_large` | 画像か、変換後の JPEG（20MB まで）が大きすぎる |
 | 415 | `unsupported_image` | 画像ではない、または使えない形式 |
 | 429 | `rate_limited` | 同じ IP からの回数の上限（`Retry-After` 付き） |
 | 502 | `fetch_failed` | 画像を取得できない |
@@ -45,7 +47,7 @@ https://resize.pito.run/?src=https://example.com/photo.png?size=large&v=2
 
 ## 構成
 
-Worker 1つ、Cloudflare Images のバインディング（`IMAGES`）、SQLite の Durable Object 1つ（`Limiter`）、Cache API で動きます。実行時の依存パッケージと secret はありません。
+Worker 1つ、Cloudflare Images（`fetch` の `cf.image`）、SQLite の Durable Object 1つ（`Limiter`）、Cache API で動きます。実行時の依存パッケージと secret はありません。
 
 要求は次の順に処理します。
 
@@ -53,7 +55,9 @@ Worker 1つ、Cloudflare Images のバインディング（`IMAGES`）、SQLite 
 2. `Limiter` で IP ごとの回数と、1日の総数を数えます。全拠点で正確に数えるため、インスタンスは1つだけです（`getByName("global")`）。
 3. Cache API にあれば返します。キャッシュは拠点ごとで、成功した結果だけを24時間置きます。
 4. `Limiter` で、新しい画像の URL を数えます。VRChat では同じ部屋の全員が同じ URL を取りに来るので、同じ日の同じ URL は1種類です。
-5. 画像を取得し、Images の `.info()` で形式と大きさを確かめてから変換します。
+5. `cf.image` を付けた `fetch` で、画像の取得と変換をまとめて Images に任せます。Images が変換した JPEG だけを返します。
+
+リダイレクト先は確かめられません。`redirect: "manual"` を付けても Images が追うためです。見えるのは JPEG に変換できた画像だけで、Worker 自身に戻る要求は `Via` ヘッダーで断ります。
 
 断った IP は、解除まで Worker のメモリにも覚え、Durable Object を呼ばずに断ります。IP アドレスの記録は、最後の要求から2時間以内に消します。
 
@@ -94,7 +98,7 @@ npm run typecheck
 npm run dev
 ```
 
-ローカルの Images は簡易版です。品質、透過の背景色、アニメーションの指定は効かず、透過した部分は黒くなります。HEIC と TIFF も使えません。これらは本番でしか確かめられません。
+ローカルの `cf.image` は簡易版で、対応していない指定は無視されます。品質、アニメーション、エラーの返り方などは本番でしか確かめられません。
 
 ## デプロイ
 

@@ -1,20 +1,25 @@
 import { createExecutionContext, reset, waitOnExecutionContext } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MAX_BYTES } from "../src/download";
+import { MAX_BYTES } from "../src/convert";
 import worker from "../src/index";
 import { forgetRefusals } from "../src/refused";
-import { fakeImages, imagesError, jpegSize, png } from "./helpers";
 
 const ORIGIN = "https://resize.pito.run";
 let upstream: ReturnType<typeof vi.fn<typeof fetch>>;
 let logged: ReturnType<typeof vi.spyOn>;
 let serial = 0;
+
+// What Images answers, as measured in production.
+const jpeg = (body: BodyInit = "jpeg", headers: Record<string, string> = {}, status = 200) =>
+  new Response(body, { status, headers: { "Content-Type": "image/jpeg", "Cf-Resized": "internal=ok/m q=0 n=392+0 c=66+120", ...headers } });
+const imagesError = (code: number, status: number) => jpeg(`ERROR ${code}: https://example.com/`, { "Content-Type": "text/plain;charset=utf-8", "Cf-Resized": `err=${code}` }, status);
+
 // The local Cache API outlives a test, so each uses URLs of its own.
 const freshUrl = () => `https://example.com/${Date.now()}-${serial++}.png`;
 
 beforeEach(() => {
-  upstream = vi.fn<typeof fetch>(async () => new Response(await png(30, 20)));
+  upstream = vi.fn<typeof fetch>(async () => jpeg());
   vi.spyOn(globalThis, "fetch").mockImplementation((...args) => upstream(...args));
   logged = vi.spyOn(console, "error").mockImplementation(() => {});
 });
@@ -34,8 +39,6 @@ async function get(url: string, { ip = "203.0.113.1", overrides = {}, headers = 
   await waitOnExecutionContext(ctx);
   return new Response(body, response);
 }
-
-const withImages = (options: Parameters<typeof fakeImages>[0]) => ({ overrides: { IMAGES: fakeImages(options).binding } });
 
 async function expectError(response: Response, status: number, error: string): Promise<void> {
   expect(response.status).toBe(status);
@@ -78,176 +81,100 @@ describe("変換しない要求", () => {
 });
 
 describe("変換", () => {
-  it.each([
-    [3000, 1500, 2000, 1000],
-    [100, 2500, 80, 2000],
-    [2000, 2000, 2000, 2000],
-    [30, 20, 30, 20],
-  ])("%d×%d の PNG を %d×%d の JPEG にする", async (width, height, outWidth, outHeight) => {
-    const bytes = await png(width, height);
-    upstream.mockImplementation(async () => new Response(bytes));
-    const response = await get(freshUrl());
+  it("取得と変換を Images に任せ、利用者のヘッダーを送らない", async () => {
+    const url = freshUrl();
+    const response = await get(url, { headers: { Cookie: "secret=1", Authorization: "Bearer x", "User-Agent": "VRChat", "X-Forwarded-For": "203.0.113.1" } });
     expect(response.status).toBe(200);
+    expect(await response.text()).toBe("jpeg");
+    const [input, init] = upstream.mock.calls[0]!;
+    expect(input).toBe(url);
+    expect(init).toEqual({
+      redirect: "manual",
+      signal: expect.any(AbortSignal),
+      cf: { image: { width: 2000, height: 2000, fit: "scale-down", format: "jpeg", quality: 85, background: "white", anim: false } },
+    });
+  });
+
+  it("元サイトのヘッダーを返さない", async () => {
+    upstream.mockImplementation(async () => jpeg("jpeg", { "Set-Cookie": "a=1", "Content-Security-Policy": "x", "Cache-Control": "private", "Content-Disposition": "attachment", ETag: '"x"' }));
+    const response = await get(freshUrl());
+    expect([...response.headers.keys()].sort()).toEqual(["cache-control", "content-security-policy", "content-type", "x-content-type-options"]);
     expect(response.headers.get("Content-Type")).toBe("image/jpeg");
-    expect(response.headers.has("Content-Disposition")).toBe(false);
     expect(response.headers.get("Cache-Control")).toBe("public, max-age=86400");
     expectSafe(response);
-    expect(jpegSize(await response.bytes())).toEqual([outWidth, outHeight]);
   });
 
-  it("JPEG も、もとのまま返さずに変換する", async () => {
-    const original = await (await get(freshUrl())).bytes();
-    upstream.mockImplementation(async () => new Response(original));
-    const { binding, calls } = fakeImages({ info: { format: "image/jpeg", fileSize: 1, width: 30, height: 20 }, output: "reencoded" });
-    const response = await get(freshUrl(), { overrides: { IMAGES: binding } });
-    expect(new TextDecoder().decode(await response.bytes())).toBe("reencoded");
-    expect(calls).toEqual([
-      { width: 2000, height: 2000 },
-      { format: "image/jpeg" },
-    ]);
-  });
-
-  it.each(["image/png", "image/jpeg", "image/gif", "image/webp", "image/heic", "image/tiff"])("%s を受ける", async (format) => {
-    expect((await get(freshUrl(), withImages({ info: { format, fileSize: 1, width: 1, height: 1 } }))).status).toBe(200);
-  });
-
-  it.each([[{ format: "image/svg+xml" }], [{ format: "image/avif", fileSize: 1, width: 1, height: 1 }], [{ format: "image/bmp", fileSize: 1, width: 1, height: 1 }]])("%j は変換せずに 415 を返す", async (info) => {
-    const { binding, calls } = fakeImages({ info });
-    await expectError(await get(freshUrl(), { overrides: { IMAGES: binding } }), 415, "unsupported_image");
-    expect(calls).toEqual([]);
-  });
-
-  it("SVG や HTML を、Content-Type が image/png でも返さない", async () => {
-    upstream.mockImplementation(async () => new Response('<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><script/></svg>', { headers: { "Content-Type": "image/png" } }));
-    await expectError(await get(freshUrl()), 415, "unsupported_image");
-    upstream.mockImplementation(async () => new Response("<html>", { headers: { "Content-Type": "image/png" } }));
-    const response = await get(freshUrl());
-    expect(response.status).not.toBe(200);
-    expect(await response.text()).not.toContain("<html>");
-  });
-
-  it("50MP を超える画像は変換せずに 413 を返す", async () => {
-    const limit = fakeImages({ info: { format: "image/png", fileSize: 1, width: 10_000, height: 5_000 } });
-    expect((await get(freshUrl(), { overrides: { IMAGES: limit.binding } })).status).toBe(200);
-    const over = fakeImages({ info: { format: "image/png", fileSize: 1, width: 10_000, height: 5_001 } });
-    await expectError(await get(freshUrl(), { overrides: { IMAGES: over.binding } }), 413, "too_large");
-    expect(over.calls).toEqual([]);
+  it.each([
+    ["Images が変換していない", () => new Response("original", { headers: { "Content-Type": "image/jpeg" } })],
+    ["GIF のまま", () => jpeg("original", { "Content-Type": "image/gif" })],
+    ["SVG のまま", () => jpeg("original", { "Content-Type": "image/svg+xml" })],
+    ["HTML", () => jpeg("original", { "Content-Type": "text/html" })],
+    ["リダイレクト", () => jpeg("original", { Location: "https://example.com/" }, 302)],
+    ["206", () => jpeg("original", {}, 206)],
+    ["404", () => jpeg("original", {}, 404)],
+    ["本文なし", () => new Response(null, { headers: { "Content-Type": "image/jpeg", "Cf-Resized": "internal=ok/m" } })],
+  ])("%s の応答は返さない", async (_name, answer) => {
+    upstream.mockImplementation(async () => answer());
+    await expectError(await get(freshUrl()), 502, "convert_failed");
   });
 
   it.each([
     [9402, 413, "too_large"],
-    [9412, 415, "unsupported_image"],
     [9413, 413, "too_large"],
-    [9422, 503, "monthly_limit"],
+    [9412, 415, "unsupported_image"],
     [9520, 415, "unsupported_image"],
+    [9422, 503, "monthly_limit"],
+    [9504, 504, "timeout"],
     [9529, 504, "timeout"],
+    [9403, 502, "fetch_failed"],
+    [9404, 502, "fetch_failed"],
+    [9408, 502, "fetch_failed"],
+    [9421, 502, "fetch_failed"],
+    [9505, 502, "fetch_failed"],
+    [9509, 502, "fetch_failed"],
+    [9401, 502, "convert_failed"],
     [9999, 502, "convert_failed"],
-  ])("Images のエラー %d は %d %s にする", async (code, status, error) => {
-    await expectError(await get(freshUrl(), withImages({ output: imagesError(code) })), status, error);
-    expect(logged.mock.calls).toEqual([[`images transform failed: ${code}`], [`request failed: ${error}`]]);
-    logged.mockClear();
-    await expectError(await get(freshUrl(), withImages({ info: imagesError(code) })), status, error);
-    expect(logged.mock.calls).toEqual([[`images info failed: ${code}`], [`request failed: ${error}`]]);
+  ])("Images のエラー %d は %d %s にし、番号だけをログに出す", async (code, status, error) => {
+    upstream.mockImplementation(async () => imagesError(code, 403));
+    await expectError(await get(freshUrl()), status, error);
+    expect(logged.mock.calls).toEqual([[`images failed: ${code}`], [`request failed: ${error}`]]);
   });
 
-  it("変換結果が JPEG でなければ返さない", async () => {
-    await expectError(await get(freshUrl(), withImages({ contentType: "image/svg+xml" })), 502, "convert_failed");
-  });
-});
-
-it("変換結果が途中で切れたら、200 で返さない", async () => {
-  const output = new ReadableStream({
-    start(controller) {
-      controller.enqueue(new Uint8Array(10));
-      controller.error(new Error("cut"));
-    },
-  });
-  await expectError(await get(freshUrl(), withImages({ output })), 502, "convert_failed");
-  expect(logged.mock.calls).toEqual([["images transform failed: no code"], ["request failed: convert_failed"]]);
-});
-
-describe("元画像の取得", () => {
-  it("利用者のヘッダーを送らず、リダイレクトを自動で追わない", async () => {
-    const url = freshUrl();
-    await get(url, { headers: { Cookie: "secret=1", Authorization: "Bearer x", Referer: "https://a.example/", "User-Agent": "VRChat", "X-Forwarded-For": "203.0.113.1" } });
-    const [input, init] = upstream.mock.calls[0]!;
-    expect(input).toBe(url);
-    expect(init?.redirect).toBe("manual");
-    expect(init?.signal).toBeInstanceOf(AbortSignal);
-    expect([...new Headers(init?.headers).keys()].sort()).toEqual(["accept", "user-agent"]);
-    expect(new Headers(init?.headers).get("User-Agent")).not.toContain("VRChat");
-  });
-
-  const redirectTo = (location: string, status = 302) => new Response(null, { status, headers: { Location: location } });
-
-  it("リダイレクトを3回まで追う（相対の Location も）", async () => {
-    for (const status of [301, 307, 308]) upstream.mockImplementationOnce(async () => redirectTo("/next.png", status));
-    expect((await get(freshUrl())).status).toBe(200);
-    expect(upstream).toHaveBeenCalledTimes(4);
-    expect(upstream.mock.lastCall![0]).toBe("https://example.com/next.png");
-  });
-
-  it("4回目のリダイレクトは追わない", async () => {
-    upstream.mockImplementation(async () => redirectTo("/next.png"));
-    await expectError(await get(freshUrl()), 502, "fetch_failed");
-    expect(upstream).toHaveBeenCalledTimes(4);
-  });
-
-  it.each(["http://example.com/", "https://127.0.0.1/", "https://[::1]/", "https://localhost/", "https://power.pito.run/", "//resize.pito.run/", "https://example.com:8443/", "https://u:p@example.com/", "https://example.com./", "data:image/png,x", "https://"])(
-    "%s へのリダイレクトは追わない",
-    async (location) => {
-      upstream.mockImplementation(async () => redirectTo(location));
-      await expectError(await get(freshUrl()), 502, "fetch_failed");
-      expect(upstream).toHaveBeenCalledTimes(1);
-    },
-  );
-
-  it.each([204, 206, 304, 403, 404, 500])("元サイトが %d なら 502 を返す", async (status) => {
-    upstream.mockImplementation(async () => new Response(status === 204 || status === 304 ? null : "x", { status }));
-    await expectError(await get(freshUrl()), 502, "fetch_failed");
-  });
-
-  it("Content-Length が20MBを超えたら、読まずに 413 を返す", async () => {
-    const cancelled = vi.fn();
-    upstream.mockImplementation(async () => new Response(new ReadableStream({ type: "bytes", cancel: cancelled }), { headers: { "Content-Length": String(MAX_BYTES + 1) } }));
-    await expectError(await get(freshUrl()), 413, "too_large");
-    expect(cancelled).toHaveBeenCalled();
-  });
-
-  it("Content-Length がなくても、20MBを超えたところで読むのをやめて 413 を返す", async () => {
-    let sent = 0;
-    const endless = () =>
-      new ReadableStream({
-        type: "bytes",
-        pull(controller) {
-          sent += 1_000_000;
-          controller.enqueue(new Uint8Array(1_000_000));
-        },
-      });
-    upstream.mockImplementation(async () => new Response(endless()));
-    await expectError(await get(freshUrl()), 413, "too_large");
-    expect(sent).toBeLessThan(MAX_BYTES + 5_000_000);
+  it("エラー番号があれば、200 の JPEG でも返さない", async () => {
+    upstream.mockImplementation(async () => jpeg("x", { "Cf-Resized": "err=9422" }));
+    await expectError(await get(freshUrl()), 503, "monthly_limit");
   });
 
   it("20MBちょうどは受け、1バイトでも超えたら 413 を返す", async () => {
-    // As a stream, so that there is no Content-Length.
-    const sized = (size: number) => async () => new Response(new Blob([new Uint8Array(size)]).stream());
+    const sized = (size: number) => async () => jpeg(new Blob([new Uint8Array(size)]).stream());
     upstream.mockImplementation(sized(MAX_BYTES));
-    expect((await get(freshUrl(), withImages({}))).status).toBe(200);
+    expect((await (await get(freshUrl())).bytes()).length).toBe(MAX_BYTES);
     upstream.mockImplementation(sized(MAX_BYTES + 1));
-    await expectError(await get(freshUrl(), withImages({})), 413, "too_large");
+    await expectError(await get(freshUrl()), 413, "too_large");
   });
 
-  it.each(["接続", "本文", "変換", "変換結果の受信"])("%sが10秒で終わらなければ 504 を返す", async (stage) => {
-    const never = new Promise<never>(() => {});
+  it("途中で切れたら、200 で返さない", async () => {
+    let pulls = 0;
+    upstream.mockImplementation(async () =>
+      jpeg(
+        new ReadableStream({
+          type: "bytes",
+          pull(controller) {
+            if (pulls++ === 0) controller.enqueue(new Uint8Array(10));
+            else controller.error(new Error("cut"));
+          },
+        }),
+      ),
+    );
+    await expectError(await get(freshUrl()), 502, "fetch_failed");
+  });
+
+  it.each(["接続", "本文"])("%sが10秒で終わらなければ 504 を返す", async (stage) => {
     if (stage === "接続") upstream.mockImplementation((_input, init) => new Promise((_resolve, reject) => init!.signal!.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")))));
-    if (stage === "本文") upstream.mockImplementation(async () => new Response(new ReadableStream({ type: "bytes", pull: () => never })));
-    let IMAGES = env.IMAGES;
-    if (stage === "変換") IMAGES = { info: () => never } as unknown as ImagesBinding;
-    if (stage === "変換結果の受信") IMAGES = fakeImages({ output: new ReadableStream({ pull: () => never }) }).binding;
+    else upstream.mockImplementation(async () => jpeg(new ReadableStream({ type: "bytes", pull: () => new Promise<never>(() => {}) })));
     let settled = false;
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const pending = get(freshUrl(), { overrides: { IMAGES } }).finally(() => (settled = true));
+    const pending = get(freshUrl()).finally(() => (settled = true));
     // Not vi.waitFor, which moves the fake clock.
     while (upstream.mock.calls.length === 0) await scheduler.wait(1);
     const signal = upstream.mock.calls[0]![1]!.signal!;
@@ -267,13 +194,22 @@ describe("元画像の取得", () => {
     expect(logged).toHaveBeenCalled();
     expect(JSON.stringify(logged.mock.calls)).not.toContain("example.com");
   });
+
+  it.each(["1.1 image-resizing", "1.1 varnish, 1.1 image-resizing-proxy"])("Images から来た要求（Via: %s）は、数えずに断る", async (via) => {
+    await expectError(await get(freshUrl(), { headers: { Via: via }, overrides: { LIMITER: undefined } }), 403, "request_loop");
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it("ほかの Via は断らない", async () => {
+    expect((await get(freshUrl(), { headers: { Via: "1.1 proxy" } })).status).toBe(200);
+  });
 });
 
 describe("キャッシュ", () => {
   it("2回目は取得も変換もせず、同じ JPEG を返す。エンコードした URL でも同じ", async () => {
     const url = `${freshUrl()}?a=1&b=2`;
     const first = await get(url);
-    const second = await get(encodeURIComponent(url), { ip: "203.0.113.2", overrides: { IMAGES: undefined } });
+    const second = await get(encodeURIComponent(url), { ip: "203.0.113.2" });
     expect(second.status).toBe(200);
     expect(second.headers.get("Content-Type")).toBe("image/jpeg");
     expectSafe(second);

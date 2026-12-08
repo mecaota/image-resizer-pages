@@ -1,18 +1,12 @@
 import { Failure } from "./failure";
 
-const MAX_SIDE = 2_000;
-const MAX_PIXELS = 50_000_000;
-// SVG is left out because Images passes it through, scripts and all.
-const INPUT_FORMATS = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/heic", "image/tiff"];
+export const MAX_BYTES = 20_000_000;
+const CHUNK_BYTES = 1_048_576;
+// Fits in 2000x2000, as VRChat refuses more than 2048x2048.
+const OPTIONS: RequestInitCfPropertiesImage = { width: 2_000, height: 2_000, fit: "scale-down", format: "jpeg", quality: 85, background: "white", anim: false };
 
 // https://developers.cloudflare.com/images/reference/troubleshooting/
-function imagesFailure(step: "info" | "transform", error: unknown): Failure {
-  if (error instanceof Failure) return error;
-  const code = (error as { code?: unknown } | null)?.code;
-  // Only the number: the message may hold details of the image.
-  console.error(`images ${step} failed: ${typeof code === "number" ? code : "no code"}`);
-  // Temporary, to find out why production answers 9432.
-  if (code === 9432) console.error(`images reason: ${String((error as Error).message).replace(/[a-z]+:\/\/\S+/gi, "[url]").slice(0, 200)}`);
+function imagesFailure(code: number): Failure {
   switch (code) {
     case 9402:
     case 9413:
@@ -23,41 +17,72 @@ function imagesFailure(step: "info" | "transform", error: unknown): Failure {
     // The month's free transformations are used up.
     case 9422:
       return new Failure(503, "monthly_limit");
+    case 9504:
     case 9529:
       return new Failure(504, "timeout");
+    case 9403:
+    case 9404:
+    case 9406:
+    case 9407:
+    case 9408:
+    case 9419:
+    case 9420:
+    case 9421:
+    case 9505:
+    case 9509:
+    case 9510:
+    case 9519:
+      return new Failure(502, "fetch_failed");
     default:
       return new Failure(502, "convert_failed");
   }
 }
 
-// Each use of Images reads a stream to its end. Not a Blob's stream: that comes in pieces of 4 KB,
-// and the Images binding spends CPU time on each piece.
-function streamOf(chunks: Uint8Array[]): ReadableStream<Uint8Array> {
-  return new ReadableStream<Uint8Array>({
-    start(controller) {
-      for (const chunk of chunks) controller.enqueue(chunk);
-      controller.close();
-    },
-  });
+// Null if the response is a JPEG made by Images. Without Cf-Resized, Images did nothing and this is the original.
+function failureOf({ status, headers }: Response): Failure | null {
+  const resized = headers.get("Cf-Resized");
+  const code = /\berr=(\d+)/.exec(resized ?? "")?.[1];
+  if (code !== undefined) {
+    // Only the number: the body may hold details of the image.
+    console.error(`images failed: ${code}`);
+    return imagesFailure(Number(code));
+  }
+  const ok = status === 200 && resized !== null && headers.get("Content-Type") === "image/jpeg";
+  return ok ? null : new Failure(502, "convert_failed");
 }
 
-// Re-encodes an image as a JPEG that fits in 2000x2000; VRChat refuses more than 2048x2048.
+// Reads in large pieces, which costs less CPU time than one read per network packet.
+async function readBody(body: ReadableStream): Promise<ArrayBuffer> {
+  const reader = body.getReader({ mode: "byob" });
+  const chunks: Uint8Array<ArrayBuffer>[] = [];
+  let total = 0;
+  for (;;) {
+    const { value, done } = await reader.readAtLeast(CHUNK_BYTES, new Uint8Array(CHUNK_BYTES));
+    if (value !== undefined && value.byteLength > 0) {
+      total += value.byteLength;
+      if (total > MAX_BYTES) {
+        await reader.cancel().catch(() => {});
+        throw new Failure(413, "too_large");
+      }
+      chunks.push(value as Uint8Array<ArrayBuffer>);
+    }
+    if (done) return new Blob(chunks).arrayBuffer();
+  }
+}
+
+// Has Cloudflare Images fetch the image and make it a JPEG. Nothing from the user's request is passed on.
+// Images follows redirects itself, whatever `redirect` says, so only `source` has passed isAllowedSource.
 // Read to the end here, so the timeout covers all of it and a broken image is never sent as a 200.
-export async function convert(images: ImagesBinding, chunks: Uint8Array[]): Promise<ArrayBuffer> {
-  let step: "info" | "transform" = "info";
+export async function convert(source: URL, signal: AbortSignal): Promise<ArrayBuffer> {
   try {
-    const info = await images.info(streamOf(chunks));
-    if (!INPUT_FORMATS.includes(info.format) || !("width" in info)) throw new Failure(415, "unsupported_image");
-    if (info.width * info.height > MAX_PIXELS) throw new Failure(413, "too_large");
-    step = "transform";
-    const result = await images
-      .input(streamOf(chunks))
-      // The defaults do the rest: never enlarged, a white background, quality 85.
-      .transform({ width: MAX_SIDE, height: MAX_SIDE })
-      .output({ format: "image/jpeg" });
-    if (result.contentType() !== "image/jpeg") throw new Failure(502, "convert_failed");
-    return await new Response(result.image()).arrayBuffer();
+    const response = await fetch(source.href, { redirect: "manual", signal, cf: { image: OPTIONS } });
+    const failure = failureOf(response);
+    if (failure !== null || response.body === null) {
+      await response.body?.cancel().catch(() => {});
+      throw failure ?? new Failure(502, "convert_failed");
+    }
+    return await readBody(response.body);
   } catch (error) {
-    throw imagesFailure(step, error);
+    throw error instanceof Failure ? error : new Failure(502, "fetch_failed");
   }
 }
