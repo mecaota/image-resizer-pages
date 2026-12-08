@@ -102,8 +102,8 @@ describe("変換", () => {
     const response = await get(freshUrl(), { overrides: { IMAGES: binding } });
     expect(new TextDecoder().decode(await response.bytes())).toBe("reencoded");
     expect(calls).toEqual([
-      { width: 2000, height: 2000, fit: "scale-down" },
-      { format: "image/jpeg", quality: 85, background: "#ffffff", anim: false },
+      { width: 2000, height: 2000, fit: "scale-down", background: "#ffffff" },
+      { format: "image/jpeg", quality: 85, anim: false },
     ]);
   });
 
@@ -144,7 +144,10 @@ describe("変換", () => {
     [9999, 502, "convert_failed"],
   ])("Images のエラー %d は %d %s にする", async (code, status, error) => {
     await expectError(await get(freshUrl(), withImages({ output: imagesError(code) })), status, error);
+    expect(logged.mock.calls).toEqual([[`images transform failed: ${code}`], [`request failed: ${error}`]]);
+    logged.mockClear();
     await expectError(await get(freshUrl(), withImages({ info: imagesError(code) })), status, error);
+    expect(logged.mock.calls).toEqual([[`images info failed: ${code}`], [`request failed: ${error}`]]);
   });
 
   it("変換結果が JPEG でなければ返さない", async () => {
@@ -160,6 +163,7 @@ it("変換結果が途中で切れたら、200 で返さない", async () => {
     },
   });
   await expectError(await get(freshUrl(), withImages({ output })), 502, "convert_failed");
+  expect(logged.mock.calls).toEqual([["images transform failed: no code"], ["request failed: convert_failed"]]);
 });
 
 describe("元画像の取得", () => {

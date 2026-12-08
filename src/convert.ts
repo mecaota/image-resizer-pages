@@ -7,9 +7,12 @@ const QUALITY = 85;
 const INPUT_FORMATS = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/heic", "image/tiff"];
 
 // https://developers.cloudflare.com/images/reference/troubleshooting/
-function imagesFailure(error: unknown): Failure {
+function imagesFailure(step: "info" | "transform", error: unknown): Failure {
   if (error instanceof Failure) return error;
-  switch ((error as { code?: unknown } | null)?.code) {
+  const code = (error as { code?: unknown } | null)?.code;
+  // Only the number: the message may hold details of the image.
+  console.error(`images ${step} failed: ${typeof code === "number" ? code : "no code"}`);
+  switch (code) {
     case 9402:
     case 9413:
       return new Failure(413, "too_large");
@@ -40,17 +43,19 @@ function streamOf(chunks: Uint8Array[]): ReadableStream<Uint8Array> {
 // Re-encodes an image as a JPEG that fits in 2000x2000; VRChat refuses more than 2048x2048.
 // Read to the end here, so the timeout covers all of it and a broken image is never sent as a 200.
 export async function convert(images: ImagesBinding, chunks: Uint8Array[]): Promise<ArrayBuffer> {
+  let step: "info" | "transform" = "info";
   try {
     const info = await images.info(streamOf(chunks));
     if (!INPUT_FORMATS.includes(info.format) || !("width" in info)) throw new Failure(415, "unsupported_image");
     if (info.width * info.height > MAX_PIXELS) throw new Failure(413, "too_large");
+    step = "transform";
     const result = await images
       .input(streamOf(chunks))
-      .transform({ width: MAX_SIDE, height: MAX_SIDE, fit: "scale-down" })
-      .output({ format: "image/jpeg", quality: QUALITY, background: "#ffffff", anim: false });
+      .transform({ width: MAX_SIDE, height: MAX_SIDE, fit: "scale-down", background: "#ffffff" })
+      .output({ format: "image/jpeg", quality: QUALITY, anim: false });
     if (result.contentType() !== "image/jpeg") throw new Failure(502, "convert_failed");
     return await new Response(result.image()).arrayBuffer();
   } catch (error) {
-    throw imagesFailure(error);
+    throw imagesFailure(step, error);
   }
 }
