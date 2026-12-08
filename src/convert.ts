@@ -2,7 +2,6 @@ import { Failure } from "./failure";
 
 const MAX_SIDE = 2_000;
 const MAX_PIXELS = 50_000_000;
-const QUALITY = 85;
 // SVG is left out because Images passes it through, scripts and all.
 const INPUT_FORMATS = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/heic", "image/tiff"];
 
@@ -51,8 +50,9 @@ export async function convert(images: ImagesBinding, chunks: Uint8Array[]): Prom
     step = "transform";
     const result = await images
       .input(streamOf(chunks))
-      .transform({ width: MAX_SIDE, height: MAX_SIDE, fit: "scale-down", background: "#ffffff" })
-      .output({ format: "image/jpeg", quality: QUALITY, anim: false });
+      // The defaults do the rest: never enlarged, a white background, quality 85.
+      .transform({ width: MAX_SIDE, height: MAX_SIDE })
+      .output({ format: "image/jpeg" });
     if (result.contentType() !== "image/jpeg") throw new Failure(502, "convert_failed");
     return await new Response(result.image()).arrayBuffer();
   } catch (error) {

@@ -102,8 +102,8 @@ describe("変換", () => {
     const response = await get(freshUrl(), { overrides: { IMAGES: binding } });
     expect(new TextDecoder().decode(await response.bytes())).toBe("reencoded");
     expect(calls).toEqual([
-      { width: 2000, height: 2000, fit: "scale-down", background: "#ffffff" },
-      { format: "image/jpeg", quality: 85, anim: false },
+      { width: 2000, height: 2000 },
+      { format: "image/jpeg" },
     ]);
   });
 
