@@ -69,11 +69,11 @@ Worker の手前で応答する Workers Cache（`"cache": { "enabled": true }`�
 
 ## 上限と費用
 
-Workers Free と Images Free の枠で動くので、月額は0円です。枠を超えても課金されず、エラーになります。
+Workers と Cloudflare Images の無料枠に収まるように、上限を決めています。Images の枠を超えたときに課金されないかは、アカウントが旧課金のため未確認です。
 
 | 設定（`wrangler.jsonc` の `vars`） | 既定 | 理由 |
 |---|---|---|
-| `DAILY_IMAGE_LIMIT` | 160 | Images Free は月5,000種類まで（÷31日）。失敗した URL も1種類と数える |
+| `DAILY_IMAGE_LIMIT` | 160 | Images の無料枠は月5,000種類まで（÷31日）。失敗した URL も1種類と数える |
 | `DAILY_REQUEST_LIMIT` | 2000 | Durable Objects の無料枠を電力計リレー（`nature-power-relay`）と共有するため |
 
 1日の区切りは UTC の0時（日本時間の9時）です。0以上の整数でなければ既定の値になります。
